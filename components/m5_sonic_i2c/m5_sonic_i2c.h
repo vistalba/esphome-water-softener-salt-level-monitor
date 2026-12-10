@@ -7,7 +7,7 @@
 namespace esphome::m5_sonic_i2c {
 
 /// M5Stack Ultrasonic Distance Unit I2C (RCWL-9620).
-/// Publiziert die Distanz in Millimetern (mm). Ungültige Messungen -> NaN.
+/// Publishes the distance in millimeters (mm). Invalid measurements -> NaN.
 class M5SonicI2C : public sensor::Sensor, public PollingComponent, public i2c::I2CDevice {
  public:
   void dump_config() override;

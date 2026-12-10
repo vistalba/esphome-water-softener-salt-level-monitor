@@ -11,7 +11,7 @@ from esphome.const import (
 
 DEPENDENCIES = ["i2c"]
 
-# Eine Messung dauert ca. 120 ms (Start-Kommando -> Ergebnis lesen).
+# One measurement takes approx. 120 ms (start command -> read result).
 MIN_UPDATE_INTERVAL_MS = 200
 
 m5_sonic_i2c_ns = cg.esphome_ns.namespace("m5_sonic_i2c")

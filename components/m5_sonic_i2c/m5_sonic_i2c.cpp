@@ -9,8 +9,8 @@ namespace esphome::m5_sonic_i2c {
 
 static const char *const TAG = "m5_sonic_i2c";
 
-// Protokoll gemäss M5Stack-Bibliothek M5Unit-Sonic (SONIC_I2C::getDistance):
-// 0x01 schreiben -> ~120 ms warten -> 3 Bytes lesen (Big Endian) -> Wert / 1000 = mm.
+// Protocol according to the M5Stack library M5Unit-Sonic (SONIC_I2C::getDistance):
+// write 0x01 -> wait ~120 ms -> read 3 bytes (big endian) -> value / 1000 = mm.
 static constexpr uint8_t CMD_START_MEASUREMENT = 0x01;
 static constexpr uint32_t MEASUREMENT_TIME_MS = 120;
 
@@ -31,7 +31,7 @@ void M5SonicI2C::update() {
     return;
   }
   this->measuring_ = true;
-  // Nicht blockierend: Ergebnis nach Ablauf der Messzeit über den Scheduler lesen.
+  // Non-blocking: read the result via the scheduler once the measurement time has elapsed.
   this->set_timeout("read", MEASUREMENT_TIME_MS, [this]() { this->read_result_(); });
 }
 
@@ -58,7 +58,7 @@ void M5SonicI2C::read_result_() {
 }
 
 void M5SonicI2C::report_error_(const char *message) {
-  // Nur beim ersten Fehler einer Serie warnen, danach nur noch auf VERBOSE (keine Log-Flut).
+  // Warn only on the first error of a series, then log at VERBOSE only (no log flooding).
   if (!this->error_reported_) {
     ESP_LOGW(TAG, "%s", message);
     this->error_reported_ = true;

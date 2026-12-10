@@ -2,15 +2,15 @@ substitutions:
   name: esp32-watersoftener
   friendly_name: "Water Softener"
   api_key: !secret esp32-watersoftener_api_key
-  # Distanzsensor ab Werk (nur erster Start / ohne gespeicherte Auswahl).
-  # Erlaubte Werte: "ToF (VL53L0X)" | "Ultrasonic (RCWL-9620)"
-  # Danach wird der Sensor in Home Assistant über "Distance Sensor" gewählt.
+  # Default distance sensor (first boot only / no stored selection).
+  # Allowed values: "ToF (VL53L0X)" | "Ultrasonic (RCWL-9620)"
+  # Afterwards the sensor is selected in Home Assistant via "Distance Sensor".
   default_distance_sensor: "ToF (VL53L0X)"
-  # Abfrageintervall Ultraschall (Median 7/6 -> ca. 1 Wert pro Minute bei 10s)
+  # Ultrasonic polling interval (median 7/6 -> approx. 1 value per minute at 10s)
   ultrasonic_update_interval: 10s
-  # Startwerte Kalibrierung in mm (nur erster Start; danach gelten die
-  # gespeicherten Werte aus "Calibrate Empty/Full" bzw. aus Home Assistant).
-  # Beim Ultraschall: bitte NEU KALIBRIEREN, 5-8 cm Abstand zum vollen Salz.
+  # Initial calibration values in mm (first boot only; afterwards the values
+  # stored via "Calibrate Empty/Full" or set in Home Assistant apply).
+  # Ultrasonic: please RECALIBRATE, keep 5-8 cm distance to the full salt level.
   empty_distance_initial: "530"
   full_distance_initial: "60"
 
@@ -24,7 +24,7 @@ esphome:
         - logger.log: "Water Softener starting up..."
         - delay: 1s
         - logger.log: "Device initialized successfully"
-    # Nach dem Setup aller Komponenten: nur den gewählten Distanzsensor aktiv lassen
+    # After all components are set up: keep only the selected distance sensor active
     - priority: -100
       then:
         - if:
@@ -41,12 +41,13 @@ esphome:
             format: "Active distance sensor: %s"
             args: ['id(distance_sensor_type).current_option().str().c_str()']
 
-# Lokale Komponente für M5Stack Ultrasonic I2C (RCWL-9620), siehe components/m5_sonic_i2c
+# Custom component for M5Stack Ultrasonic I2C (RCWL-9620), loaded from components/m5_sonic_i2c
+# of this repository (no local copy needed in the ESPHome dashboard).
+# After merging, change the ref to @main (or a release tag) and raise refresh (e.g. 1d).
 external_components:
-  - source:
-      type: local
-      path: components
+  - source: github://vistalba/esphome-water-softener-salt-level-monitor@feature/selectable-distance-sensor
     components: [m5_sonic_i2c]
+    refresh: 0s
 
 # Homeassistant API
 api:
@@ -117,14 +118,15 @@ time:
     on_time_sync:
       - logger.log: "Time synchronized with Home Assistant"
 
-# I2C-Bus für Distanzsensor (VL53L0x @0x29 oder M5 Ultrasonic @0x57)
+# I2C bus for distance sensor (VL53L0x @0x29 or M5 Ultrasonic @0x57)
 i2c:
   - id: bus_a
     sda: GPIO2
     scl: GPIO1
-    frequency: 400kHz
+    # 100 kHz without a short timeout: the M5 Ultrasonic Unit (RCWL-9620) does not respond
+    # at 400 kHz / timeout 100us (hardware test: empty bus scan). The VL53L0X also works at 100 kHz.
+    frequency: 100kHz
     scan: true
-    timeout: 100us
 
 globals:
   - id: last_restart_time
@@ -168,7 +170,7 @@ button:
     entity_category: config
     icon: mdi:water-off-outline
     on_press:
-      # Ohne gültigen Messwert (NaN) nicht kalibrieren
+      # Do not calibrate without a valid reading (NaN)
       - if:
           condition:
             lambda: 'return !std::isnan(id(distance_sensor).state);'
@@ -176,7 +178,7 @@ button:
             - number.set:
                 id: empty_distance
                 value: !lambda 'return id(distance_sensor).state;'
-            # Erfolg nur melden, wenn die Validierung (set_action) den Wert übernommen hat
+            # Report success only if the validation (set_action) accepted the value
             - if:
                 condition:
                   lambda: 'return id(empty_distance).state == id(distance_sensor).state;'
@@ -193,7 +195,7 @@ button:
     entity_category: config
     icon: mdi:water-outline
     on_press:
-      # Ohne gültigen Messwert (NaN) nicht kalibrieren
+      # Do not calibrate without a valid reading (NaN)
       - if:
           condition:
             lambda: 'return !std::isnan(id(distance_sensor).state);'
@@ -201,7 +203,7 @@ button:
             - number.set:
                 id: full_distance
                 value: !lambda 'return id(distance_sensor).state;'
-            # Erfolg nur melden, wenn die Validierung (set_action) den Wert übernommen hat
+            # Report success only if the validation (set_action) accepted the value
             - if:
                 condition:
                   lambda: 'return id(full_distance).state == id(distance_sensor).state;'
@@ -225,7 +227,7 @@ number:
     device_class: distance
     entity_category: config
     icon: mdi:water-off
-    # optimistic: false -> ungültige Werte werden nicht übernommen (siehe set_action)
+    # optimistic: false -> invalid values are not applied (see set_action)
     optimistic: false
     restore_value: true
     set_action:
@@ -236,7 +238,7 @@ number:
             - lambda: |-
                 id(empty_distance).publish_state(x);
                 ESP_LOGI("config", "Empty distance set to: %.0f mm", x);
-            # Wert sofort ins Flash schreiben (nicht erst nach flash_write_interval)
+            # Write value to flash immediately (not only after flash_write_interval)
             - delay: 100ms
             - lambda: 'global_preferences->sync();'
           else:
@@ -244,9 +246,9 @@ number:
                 level: WARN
                 tag: validation
                 format: "Empty distance must be greater than full distance!"
-            # control() hat den ungültigen Wert bereits gespeichert (pref.save nach dem Trigger)
-            # -> nach dem Trigger mit dem bisherigen gültigen Wert überschreiben.
-            # Nur wenn dieser selbst gültig ist, sonst Endlosschleife (else-Zweig ruft sich erneut auf).
+            # control() has already stored the invalid value (pref.save after the trigger)
+            # -> overwrite it with the previous valid value after the trigger.
+            # Only if that value is valid itself, otherwise endless loop (else branch calls itself again).
             - delay: 100ms
             - if:
                 condition:
@@ -267,7 +269,7 @@ number:
     device_class: distance
     entity_category: config
     icon: mdi:water
-    # optimistic: false -> ungültige Werte werden nicht übernommen (siehe set_action)
+    # optimistic: false -> invalid values are not applied (see set_action)
     optimistic: false
     restore_value: true
     set_action:
@@ -278,7 +280,7 @@ number:
             - lambda: |-
                 id(full_distance).publish_state(x);
                 ESP_LOGI("config", "Full distance set to: %.0f mm", x);
-            # Wert sofort ins Flash schreiben (nicht erst nach flash_write_interval)
+            # Write value to flash immediately (not only after flash_write_interval)
             - delay: 100ms
             - lambda: 'global_preferences->sync();'
           else:
@@ -286,9 +288,9 @@ number:
                 level: WARN
                 tag: validation
                 format: "Full distance must be less than empty distance!"
-            # control() hat den ungültigen Wert bereits gespeichert (pref.save nach dem Trigger)
-            # -> nach dem Trigger mit dem bisherigen gültigen Wert überschreiben.
-            # Nur wenn dieser selbst gültig ist, sonst Endlosschleife (else-Zweig ruft sich erneut auf).
+            # control() has already stored the invalid value (pref.save after the trigger)
+            # -> overwrite it with the previous valid value after the trigger.
+            # Only if that value is valid itself, otherwise endless loop (else branch calls itself again).
             - delay: 100ms
             - if:
                 condition:
@@ -324,7 +326,7 @@ number:
     optimistic: true
     restore_value: true
 
-# Auswahl des angeschlossenen Distanzsensors (Wechsel -> Neustart)
+# Selection of the connected distance sensor (change -> reboot)
 select:
   - platform: template
     name: "Distance Sensor"
@@ -345,7 +347,7 @@ select:
             - logger.log:
                 format: "Distance sensor changed to '%s' - restarting..."
                 args: ['x.c_str()']
-            # Auswahl wird nach dem Trigger gespeichert -> kurz warten, dann ins Flash schreiben
+            # Selection is stored after the trigger -> wait briefly, then write to flash
             - delay: 1s
             - lambda: |-
                 global_preferences->sync();
@@ -361,7 +363,7 @@ binary_sensor:
       return id(empty_error_state);
 
 sensor:
-  # --- Distanzquelle 1: VL53L0x (ToF), liefert Meter -> hier in mm umgerechnet ---
+  # --- Distance source 1: VL53L0x (ToF), reports meters -> converted to mm here ---
   - platform: vl53l0x
     name: "VL53L0x Distance Raw"
     id: tof_distance_raw
@@ -381,7 +383,7 @@ sensor:
           if (id(distance_sensor_type).active_index().value_or(0) == 0)
             id(distance_sensor).publish_state(x);
 
-  # --- Distanzquelle 2: M5Stack Ultrasonic I2C (RCWL-9620), liefert mm ---
+  # --- Distance source 2: M5Stack Ultrasonic I2C (RCWL-9620), reports mm ---
   - platform: m5_sonic_i2c
     name: "Ultrasonic Distance Raw"
     id: ultrasonic_distance_raw
@@ -391,7 +393,7 @@ sensor:
     filters:
       - filter_out: nan
       - lambda: 'if (x <= 0) return {}; return x;'
-      # Ausreisser durch Lücken zwischen Salztabletten unterdrücken
+      # Suppress outliers caused by gaps between salt tablets
       - median:
           window_size: 7
           send_every: 6
@@ -401,7 +403,7 @@ sensor:
           if (id(distance_sensor_type).active_index().value_or(0) == 1)
             id(distance_sensor).publish_state(x);
 
-  # --- Gemeinsame, sensorunabhängige Distanz in mm (alle Logik greift hierauf zu) ---
+  # --- Common, sensor-independent distance in mm (all logic uses this) ---
   - platform: template
     name: "Salt Distance"
     id: distance_sensor
@@ -430,19 +432,19 @@ sensor:
           float hysteresis_pct = id(salt_warning_hysteresis).state;
           bool  currently_error = id(empty_error_state);
 
-          // Füllstand berechnen (identische Formel wie Fill Level Sensor)
+          // Calculate fill level (same formula as Fill Level sensor)
           float percent = 100.0f * (empty - distance) / (empty - full);
           if (percent < 0.0f)   percent = 0.0f;
           if (percent > 100.0f) percent = 100.0f;
 
           if (!currently_error && percent <= threshold_pct) {
-            // Alarm auslösen
+            // Trigger alarm
             id(empty_error_state) = true;
             id(salt_empty_error).publish_state(true);
             ESP_LOGW("salt", "Salt low! Fill: %.1f%% <= Threshold: %.1f%%", percent, threshold_pct);
           }
           else if (currently_error && percent >= (threshold_pct + hysteresis_pct)) {
-            // Alarm zurücksetzen (erst wenn Füllstand Threshold + Hysterese überschreitet)
+            // Reset alarm (only when fill level exceeds threshold + hysteresis)
             id(empty_error_state) = false;
             id(salt_empty_error).publish_state(false);
             ESP_LOGI("salt", "Salt refilled! Fill: %.1f%% >= Reset: %.1f%%",
