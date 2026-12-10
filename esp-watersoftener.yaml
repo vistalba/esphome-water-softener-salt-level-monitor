@@ -42,12 +42,11 @@ esphome:
             args: ['id(distance_sensor_type).current_option().str().c_str()']
 
 # Custom component for M5Stack Ultrasonic I2C (RCWL-9620), loaded from components/m5_sonic_i2c
-# of this repository (no local copy needed in the ESPHome dashboard).
-# After merging, change the ref to @main (or a release tag) and raise refresh (e.g. 1d).
+# of this repository at the release tag (no local copy needed in the ESPHome dashboard).
+# Keep the tag in sync with the release this YAML belongs to.
 external_components:
-  - source: github://vistalba/esphome-water-softener-salt-level-monitor@feature/selectable-distance-sensor
+  - source: github://vistalba/esphome-water-softener-salt-level-monitor@v1.0.0
     components: [m5_sonic_i2c]
-    refresh: 0s
 
 # Homeassistant API
 api:
@@ -97,7 +96,8 @@ logger:
 # OTA Settings
 ota:
   - platform: esphome
-    password: !secret ota_password
+    # Encrypted OTA with the API encryption key (replaces the OTA password)
+    encryption: {}
     on_begin:
       - logger.log: "OTA update starting..."
     on_progress:
@@ -145,7 +145,12 @@ button:
     disabled_by_default: false
     icon: mdi:restart-alert
     device_class: restart
+  # The restart platform reboots in press_action() before on_press runs, so the cooldown
+  # lives in a template button that triggers the internal restart button.
   - platform: restart
+    id: restart_button_internal
+    internal: true
+  - platform: template
     name: Restart
     id: restart_button
     entity_category: diagnostic
@@ -160,7 +165,7 @@ button:
             - globals.set:
                 id: last_restart_time
                 value: !lambda 'return millis();'
-            - button.press: restart_button
+            - button.press: restart_button_internal
           else:
             - logger.log: "Restart cooldown active. Please wait..."
 
@@ -378,6 +383,15 @@ sensor:
     accuracy_decimals: 0
     filters:
       - multiply: 1000   # m -> mm
+      # Correction measured value -> real distance (mm). These points were measured for
+      # the author's installation; measure and replace them for your own (see README).
+      - calibrate_linear:
+          - 60 -> 60
+          - 385 -> 290
+          - 425 -> 340
+          - 464 -> 380
+          - 518 -> 440
+          - 531 -> 465
     on_value:
       - lambda: |-
           if (id(distance_sensor_type).active_index().value_or(0) == 0)
@@ -393,6 +407,12 @@ sensor:
     filters:
       - filter_out: nan
       - lambda: 'if (x <= 0) return {}; return x;'
+      # Optional correction measured value -> real distance (mm), see README.
+      # Uncomment and replace the example points with your own measurements.
+      # - calibrate_linear:
+      #     - 100 -> 100
+      #     - 300 -> 300
+      #     - 500 -> 500
       # Suppress outliers caused by gaps between salt tablets
       - median:
           window_size: 7
@@ -455,7 +475,7 @@ sensor:
     name: "Fill Level"
     id: fill_level_percent
     unit_of_measurement: "%"
-    device_class: "battery"
+    icon: mdi:shaker-outline
     state_class: measurement
     accuracy_decimals: 1
     update_interval: 30s

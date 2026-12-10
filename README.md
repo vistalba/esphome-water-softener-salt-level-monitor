@@ -1,6 +1,6 @@
 # 🧂 ESPHome — Water Softener Salt Level Monitor
 
-Monitors the salt level of a water softener using a Time-of-Flight distance sensor and integrates seamlessly with Home Assistant. Displays the fill level as a percentage and triggers a configurable alarm before the tank runs empty.
+Monitors the salt level of a water softener using a distance sensor — either a Time-of-Flight (VL53L0X) or an ultrasonic (RCWL-9620) unit — and integrates seamlessly with Home Assistant. Displays the fill level as a percentage and triggers a configurable alarm before the tank runs empty.
 
 ---
 
@@ -9,7 +9,10 @@ Monitors the salt level of a water softener using a Time-of-Flight distance sens
 | Component | Model | Docs |
 |---|---|---|
 | Microcontroller | M5Stack AtomS3 Lite (ESP32-S3FN8) | [Documentation](https://docs.m5stack.com/en/core/AtomS3%20Lite) |
-| Distance Sensor | M5Stack Unit ToF (VL53L0X) | [Documentation](https://docs.m5stack.com/en/unit/TOF) |
+| Distance Sensor (option A) | M5Stack Unit ToF (VL53L0X) | [Documentation](https://docs.m5stack.com/en/unit/TOF) |
+| Distance Sensor (option B) | M5Stack Ultrasonic Distance Unit I2C (RCWL-9620, U098-B1) | [Library / protocol](https://github.com/m5stack/M5Unit-Sonic) |
+
+The AtomS3 Lite has a single Grove port, so exactly **one** sensor is connected at a time. Both drivers are part of the firmware; the active one is selected in Home Assistant (see [Selecting the Distance Sensor](#selecting-the-distance-sensor)).
 
 ### AtomS3 Lite — Specs
 
@@ -27,22 +30,46 @@ Monitors the salt level of a water softener using a Time-of-Flight distance sens
 - Protocol: I2C, address `0x29`
 - Connection: HY2.0-4P (SDA → G2, SCL → G1)
 
+### Ultrasonic Distance Unit I2C (RCWL-9620) — Specs
+
+- Technology: ultrasonic time-of-flight
+- Measurement range: 2 cm – 450 cm (readings below 20 mm are discarded as invalid)
+- Protocol: I2C, address `0x57`; one measurement takes ~120 ms
+- Connection: HY2.0-4P (SDA → G2, SCL → G1)
+- Driver: custom ESPHome component [`m5_sonic_i2c`](components/m5_sonic_i2c) in this repository (non-blocking, reports mm)
+
 ### Wiring
 
+Both units use the same Grove cable on PORT.A:
+
 ```
-AtomS3 Lite PORT.A  →  Unit ToF
-───────────────────────────────
+AtomS3 Lite PORT.A  →  Unit ToF / Ultrasonic Unit
+─────────────────────────────────────────────────
 GND  (black)        →  GND
 5V   (red)          →  5V
 G2   (yellow, SDA)  →  SDA
 G1   (white, SCL)   →  SCL
 ```
 
+> **I2C bus speed:** The bus runs at **100 kHz** without a custom timeout. The ultrasonic unit is not detected at 400 kHz with a 100 µs timeout (empty bus scan). The VL53L0X works fine at 100 kHz as well.
+
 ---
 
 ## How It Works
 
-The VL53L0X sensor continuously measures the distance from the sensor's underside to the salt surface. Since the sensor is mounted at the top of the tank, **larger distance = less salt**.
+The selected sensor periodically measures the distance from the sensor's underside to the salt surface. Since the sensor is mounted at the top of the tank, **larger distance = less salt**.
+
+Both sensors feed a single, sensor-independent distance (`Salt Distance`, mm), so the fill level, the alarm and the calibration buttons exist only once:
+
+```
+VL53L0X  (m → mm, calibrate_linear) ─┐
+                                     ├─► Salt Distance ─► heartbeat 600 s ─► moving average (5) ─► round
+Ultrasonic (median 7/6) ─────────────┘        │
+                                              ├─► Fill Level
+                                              └─► Salt Empty Error
+```
+
+Only the selected sensor is polled; the other one is suspended at boot and its values are never forwarded.
 
 The fill level percentage is calculated from the measured distance:
 
@@ -81,6 +108,49 @@ The hysteresis prevents flapping: the reset point always sits above the alarm th
 
 ---
 
+## Selecting the Distance Sensor
+
+The select entity **`Distance Sensor`** (configuration category) offers:
+
+- `ToF (VL53L0X)`
+- `Ultrasonic (RCWL-9620)`
+
+Changing the selection stores it in flash and **reboots the device**. After the reboot only the selected sensor is active, and the diagnostic text sensor **`Active Distance Sensor`** shows which one. Selecting the option that is already active does nothing.
+
+The factory default (first boot only) is set via the substitution `default_distance_sensor` at the top of the YAML.
+
+> **After switching sensors, recalibrate.** `Empty Distance` and `Full Distance` are kept across reboots and do not match the other sensor. Use `Calibrate Empty` / `Calibrate Full` (or set the values manually) after every sensor change.
+
+> **Expected log entry:** When the ultrasonic unit is selected, the VL53L0X is not connected and logs `setup timeout` / `marked as failed` at every boot. This is harmless.
+
+---
+
+## Distance Correction (calibrate_linear)
+
+The raw reading of a sensor can deviate from the real distance (mounting position, reflections, beam shape). A linear correction maps the measured value to the real distance. It is applied on the raw sensor, **before** the common filters, so `Salt Distance` always reports the corrected value.
+
+- **ToF:** `calibrate_linear` is active on `tof_distance_raw`. The included points were measured for the author's installation — **replace them with your own**.
+- **Ultrasonic:** a commented-out `calibrate_linear` block is prepared on `ultrasonic_distance_raw`. Ultrasonic readings are usually close to the real distance; enable it only if your measurements show a deviation.
+
+### How to measure your own points
+
+1. Temporarily comment out the `calibrate_linear` block of the active sensor and flash. `Salt Distance` now shows the uncorrected value.
+2. At several salt levels (at least 3, ideally spread from full to empty), note:
+   - the value of `Salt Distance` (measured), and
+   - the real distance from the sensor's underside to the salt surface, measured with a ruler (real).
+3. Enter the pairs as `measured -> real` and flash again:
+   ```yaml
+   - calibrate_linear:
+       - 60 -> 60
+       - 385 -> 290
+       - 518 -> 440
+   ```
+4. Calibrate `Empty Distance` / `Full Distance` again afterwards, as they refer to the corrected distance.
+
+With more than two points ESPHome fits a straight line through all of them (least squares). Use `method: exact` for a piecewise mapping that hits every point exactly — see the [ESPHome sensor filters documentation](https://esphome.io/components/sensor/).
+
+---
+
 ## Notable Defaults
 
 - **WPA3** is enforced for Wi-Fi authentication (`min_auth_mode: WPA3`). If your router does not support WPA3, change this to `WPA2` in the YAML.
@@ -90,7 +160,7 @@ The hysteresis prevents flapping: the reset point always sits above the alarm th
 
 ## Configuration in Home Assistant
 
-All parameters are configurable directly in HA as `number` entities:
+All parameters are configurable directly in HA as `number` / `select` entities:
 
 | Entity | Unit | Default | Description |
 |---|---|---|---|
@@ -98,8 +168,13 @@ All parameters are configurable directly in HA as `number` entities:
 | `Empty Distance` | mm | 530 | Distance when tank is empty |
 | `Salt Warning Threshold` | % | 20 | Fill level at which the alarm triggers |
 | `Salt Warning Reset Hysteresis` | % | 10 | Additional buffer before alarm clears |
+| `Distance Sensor` | – | ToF (VL53L0X) | Connected sensor type (change → reboot) |
 
-**Calibration:** Use the `Calibrate Full` and `Calibrate Empty` buttons to store the current sensor reading as the respective reference value.
+The defaults of `Full Distance` / `Empty Distance` apply on the first boot only and are set via the substitutions `full_distance_initial` / `empty_distance_initial`. Afterwards the stored values are used.
+
+**Validation:** `Empty Distance` must be greater than `Full Distance`. Invalid values are rejected (warning in the log) and the previous value is kept. Valid values are written to flash immediately.
+
+**Calibration:** Use the `Calibrate Full` and `Calibrate Empty` buttons to store the current sensor reading as the respective reference value. Without a valid reading the buttons do nothing (warning in the log).
 
 > **Note on empty calibration:** The VL53L0X does not measure accurately directly off a water surface. It is recommended to set the `Calibrate Empty` reference point at the level where the salt just barely protrudes above the water — not at the bare water surface.
 
@@ -107,12 +182,21 @@ All parameters are configurable directly in HA as `number` entities:
 
 | Entity | Type | Description |
 |---|---|---|
-| `VL53L0x Distance` | Sensor (mm) | Raw distance from ToF sensor |
+| `Salt Distance` | Sensor (mm) | Distance from the selected sensor (corrected and filtered) |
 | `Fill Level` | Sensor (%) | Calculated fill level |
+| `Distance Sensor` | Select | Connected sensor type |
+| `Active Distance Sensor` | Text Sensor | Sensor active since the last boot |
 | `Salt Empty Error` | Binary Sensor | Problem alarm |
 | `ESP32 Temperature` | Sensor (°C) | Internal chip temperature |
 | `WiFi Signal` | Sensor (dBm) | Wi-Fi signal strength |
 | `Uptime` | Sensor (s) | Time since last restart |
+| `Restart` | Button | Restart with a 30 s cooldown |
+
+### Upgrading from the ToF-only version
+
+- The sensor `VL53L0x Distance` is replaced by **`Salt Distance`**. The old entity becomes unavailable in Home Assistant: delete it and update dashboards and automations. Its history is not carried over.
+- `Empty Distance`, `Full Distance` and the warning settings keep their stored values.
+- `Fill Level` no longer uses the `battery` device class (icon only); its long-term statistics continue.
 
 ---
 
@@ -120,8 +204,10 @@ All parameters are configurable directly in HA as `number` entities:
 
 ### Prerequisites
 
-- [ESPHome Add-on](https://esphome.io/guides/getting_started_hassio) installed in Home Assistant
+- [ESPHome Add-on](https://esphome.io/guides/getting_started_hassio) installed in Home Assistant, **ESPHome 2026.11 or newer**
 - `secrets.yaml` with the entries listed below
+
+The custom component `m5_sonic_i2c` is loaded directly from this repository (`external_components`, release tag), so only the YAML file needs to be copied into the ESPHome dashboard — no `components` folder is required locally.
 
 ### secrets.yaml
 
@@ -133,11 +219,10 @@ Create a `secrets.yaml` file in the same directory as the YAML config and fill i
 wifi_ssid: "MyHomeNetwork"
 wifi_password: "MyWifiPassword123"
 fallback_password: "FallbackAP-Password456"
-ota_password: "MyOTAPassword789"
 esp32-watersoftener_api_key: "aBcDeFgHiJkLmNoPqRsTuVwXyZ1234567890abcd="
 ```
 
-> The API key is generated automatically by ESPHome when adding a new device (Base64 string, 32 bytes). Never commit `secrets.yaml` to version control.
+> The API key is generated automatically by ESPHome when adding a new device (Base64 string, 32 bytes). It also encrypts OTA updates, so no separate OTA password is needed. Never commit `secrets.yaml` to version control.
 
 ### Flashing
 
@@ -151,7 +236,7 @@ The recommended way is via the **ESPHome Add-on in Home Assistant**:
 CLI flashing is also possible if you have ESPHome installed locally:
 
 ```bash
-esphome run esp32-watersoftener.yaml
+esphome run esp-watersoftener.yaml
 ```
 
 ---
@@ -160,6 +245,8 @@ esphome run esp32-watersoftener.yaml
 
 - [ESPHome VL53L0X Component](https://esphome.io/components/sensor/vl53l0x.html)
 - [ESPHome Template Sensor](https://esphome.io/components/sensor/template.html)
+- [ESPHome External Components](https://esphome.io/components/external_components.html)
+- [M5Unit-Sonic library (RCWL-9620 protocol)](https://github.com/m5stack/M5Unit-Sonic)
 - [ESPHome Bluetooth Proxy](https://esphome.io/components/bluetooth_proxy.html)
 - [ESPHome Add-on for Home Assistant](https://esphome.io/guides/getting_started_hassio)
 - [M5Stack AtomS3 Lite Docs](https://docs.m5stack.com/en/core/AtomS3%20Lite)
