@@ -6,7 +6,7 @@ substitutions:
   # Allowed values: "ToF (VL53L0X)" | "Ultrasonic (RCWL-9620)"
   # Afterwards the sensor is selected in Home Assistant via "Distance Sensor".
   default_distance_sensor: "ToF (VL53L0X)"
-  # Ultrasonic polling interval (median 7/6 -> approx. 1 value per minute at 10s)
+  # Ultrasonic polling interval (quantile 7/6 -> approx. 1 value per minute at 10s)
   ultrasonic_update_interval: 10s
   # Initial calibration values in mm (first boot only; afterwards the values
   # stored via "Calibrate Empty/Full" or set in Home Assistant apply).
@@ -45,7 +45,7 @@ esphome:
 # of this repository at the release tag (no local copy needed in the ESPHome dashboard).
 # Keep the tag in sync with the release this YAML belongs to.
 external_components:
-  - source: github://vistalba/esphome-water-softener-salt-level-monitor@v1.0.0
+  - source: github://vistalba/esphome-water-softener-salt-level-monitor@v2.0
     components: [m5_sonic_i2c]
 
 # Homeassistant API
@@ -413,11 +413,16 @@ sensor:
       #     - 100 -> 100
       #     - 300 -> 300
       #     - 500 -> 500
-      # Suppress outliers caused by gaps between salt tablets
-      - median:
+      # The true surface is the farthest consistent echo; nearer echoes come from fixed
+      # objects at the edge of the beam (brine well, wall ledge, salt crust).
+      # quantile 0.85 of 7 = second highest value: correct if the true echo appears at
+      # least twice in 7 readings, a single too-far outlier is ignored.
+      # send_first_at 4: first value after ~40 s, not from a single (possibly wrong) reading.
+      - quantile:
           window_size: 7
           send_every: 6
-          send_first_at: 1
+          send_first_at: 4
+          quantile: 0.85
     on_value:
       - lambda: |-
           if (id(distance_sensor_type).active_index().value_or(0) == 1)

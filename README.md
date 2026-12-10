@@ -64,7 +64,7 @@ Both sensors feed a single, sensor-independent distance (`Salt Distance`, mm), s
 ```
 VL53L0X  (m → mm, calibrate_linear) ─┐
                                      ├─► Salt Distance ─► heartbeat 600 s ─► moving average (5) ─► round
-Ultrasonic (median 7/6) ─────────────┘        │
+Ultrasonic (quantile 7/6) ───────────┘        │
                                               ├─► Fill Level
                                               └─► Salt Empty Error
 ```
@@ -151,6 +151,28 @@ With more than two points ESPHome fits a straight line through all of them (leas
 
 ---
 
+## Ultrasonic: Mounting and False Echoes
+
+The ultrasonic unit measures in a wide cone, not in a narrow beam like the ToF sensor. Objects at the edge of the cone — the top of the brine well, a ledge in the tank wall or a salt crust on the wall — return their own, **nearer** echo. The sensor then alternates between two fixed values (e.g. 297 mm and 409 mm), especially when the water surface is moving (brine draw, refill, regeneration) and its echo becomes weaker.
+
+**Mounting:**
+
+- Mount the sensor perpendicular to the surface, above a free area — away from the brine well and the tank wall.
+- If a false echo remains, a short tube (approx. 5–10 cm) in front of the transducer narrows the cone.
+- With a low salt level the water surface may lie above the remaining salt. The sensor then measures the water surface, which is physically correct.
+
+**Filter:** The ultrasonic raw values use a `quantile` filter (0.85 over 7 readings, i.e. the second highest value) instead of a median. Since false echoes are always nearer than the real surface, the farther echo wins as soon as it appears at least twice in 7 readings. The first value is sent after 4 readings (~40 s), so a single wrong reading after boot does not stay in the moving average.
+
+To check for false echoes, enable verbose logging temporarily and look at the raw readings:
+
+```yaml
+logger:
+  logs:
+    m5_sonic_i2c: VERBOSE
+```
+
+---
+
 ## Notable Defaults
 
 - **WPA3** is enforced for Wi-Fi authentication (`min_auth_mode: WPA3`). If your router does not support WPA3, change this to `WPA2` in the YAML.
@@ -192,11 +214,14 @@ The defaults of `Full Distance` / `Empty Distance` apply on the first boot only 
 | `Uptime` | Sensor (s) | Time since last restart |
 | `Restart` | Button | Restart with a 30 s cooldown |
 
-### Upgrading from the ToF-only version
+### Upgrading from v1.0 (ToF-only) to v2.0
 
 - The sensor `VL53L0x Distance` is replaced by **`Salt Distance`**. The old entity becomes unavailable in Home Assistant: delete it and update dashboards and automations. Its history is not carried over.
 - `Empty Distance`, `Full Distance` and the warning settings keep their stored values.
 - `Fill Level` no longer uses the `battery` device class (icon only); its long-term statistics continue.
+- OTA updates are encrypted with the API key; `ota_password` is no longer used and can be removed from `secrets.yaml`. If the first OTA update to v2.0 fails, flash once via USB.
+- The I2C bus runs at 100 kHz (was 400 kHz with a 100 µs timeout).
+- If your old configuration had local adjustments (e.g. a `calibrate_linear` correction), carry them over to `tof_distance_raw`.
 
 ---
 
